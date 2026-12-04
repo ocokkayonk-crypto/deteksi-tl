@@ -94,7 +94,7 @@ ol{margin:6px 0 0;padding-left:20px;color:var(--mut);font-size:13px}
   <label><span>Batas TL</span><input type="range" id="thr" min="3" max="80" value="22"><output></output></label>
   <label><span>Deteksi objek</span><input type="range" id="pre" min="3" max="80" value="20"><output></output></label>
   <label><span>Suara alarm</span><input type="checkbox" id="snd" checked></label>
-  <div class="msg">Skor: <b id="sc">–</b> (semakin besar = semakin beda dari produk OK). Atur "Batas TL" di antara skor produk OK dan produk TL.</div>
+  <div class="msg">Skor: <b id="sc">–</b> (semakin besar = semakin beda dari produk OK). "Batas TL" hanya dipakai bila library NG masih kosong. Jika ada sampel NG, hasil ditentukan mana yang lebih mirip: skor OK atau skor NG (yang lebih kecil menang).</div>
 </div>
 
 <div class="card">
@@ -137,7 +137,7 @@ function feat(r,c=ctx){
 const diff=(a,b,scale)=>{let s=0;for(let i=0;i<a.length;i++)s+=Math.abs(a[i]*scale-b[i]);return s/a.length;};
 function nearest(F,arr){let b=null;for(const s of arr){const d=diff(F.f,s.f,s.m/(F.m||1));if(b===null||d<b)b=d;}return b;}
 function evalF(F){return {dOK:nearest(F,lib.ok)??0,dNG:lib.ng.length?nearest(F,lib.ng):null};}
-function verdict(a,b){return (a>P('thr')||(b!=null&&b<a))?'TL':'OK';}
+function verdict(a,b){if(b==null)return a>P('thr')?'TL':'OK';return b<a?'TL':'OK';}
 
 function beep(){
   if(!$('snd').checked)return;
