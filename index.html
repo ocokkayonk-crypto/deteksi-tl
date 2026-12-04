@@ -31,6 +31,7 @@ ol{margin:6px 0 0;padding-left:20px;color:var(--mut);font-size:13px}
 #log div{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--bd)}
 .t{color:var(--ng);font-weight:700}.o{color:var(--ok);font-weight:700}
 .msg{font-size:13px;color:var(--mut);margin-top:6px}
+.thumbs{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}.thumbs img{width:48px;height:36px;object-fit:cover;border-radius:4px;border:2px solid var(--ok)}.thumbs img.ng{border-color:var(--ng)}
 </style>
 </head>
 <body>
@@ -59,14 +60,30 @@ ol{margin:6px 0 0;padding-left:20px;color:var(--mut);font-size:13px}
   <ol>
     <li>Atur kotak (ROI) tepat pada area label.</li>
     <li>Kosongkan area → <b>Kalibrasi Kosong</b>.</li>
-    <li>Taruh produk OK (berlabel) → <b>Kalibrasi OK</b>.</li>
+    <li>Ajari: tambah foto produk <b>OK</b> dan <b>NG/TL</b> ke library (kamera atau galeri).</li>
     <li>Tekan <b>Mulai Deteksi</b>.</li>
   </ol>
   <div class="row" style="margin-top:8px">
     <button id="bBg" disabled>Kalibrasi Kosong</button>
-    <button id="bRef" disabled>Kalibrasi OK</button>
     <button class="p" id="bRun" disabled>Mulai Deteksi</button>
   </div>
+</div>
+
+<div class="card">
+  <b>Library (teaching)</b>
+  <div class="row" style="margin-top:8px">
+    <button id="aOk" disabled>+ OK (kamera)</button>
+    <button id="aNg" disabled>+ NG/TL (kamera)</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <button id="uOk">+ OK (galeri)</button>
+    <button id="uNg">+ NG/TL (galeri)</button>
+  </div>
+  <input type="file" id="file" accept="image/*" multiple hidden>
+  <div class="msg">Hijau = OK (<b id="cOk">0</b>) · Merah = NG/TL (<b id="cNg">0</b>). Ketuk gambar untuk menghapus.</div>
+  <div class="thumbs" id="thOk"></div>
+  <div class="thumbs" id="thNg"></div>
+  <div class="row" style="margin-top:8px"><button id="bClr">Hapus semua library</button></div>
 </div>
 
 <div class="card">
@@ -90,8 +107,9 @@ ol{margin:6px 0 0;padding-left:20px;color:var(--mut);font-size:13px}
 const $=id=>document.getElementById(id);
 const vid=$('vid'),cv=$('view'),ctx=cv.getContext('2d',{willReadFrequently:true});
 const G=12; // grid fitur G x G
-let stream=null,bg=null,ref=null,running=false,last=0;
-let pc=0,ac=0,minSc=Infinity,judged=false,cur={sc:0,pres:false};
+let stream=null,bg=null,running=false,last=0;
+let lib={ok:[],ng:[]};
+let pc=0,ac=0,sOK=0,sNG=0,judged=false;
 let cnt={ok:0,tl:0},logs=[];
 const P=id=>+$(id).value;
 
@@ -107,8 +125,8 @@ function roi(){
   return {x:Math.floor(x),y:Math.floor(y),w:Math.max(8,Math.floor(w)),h:Math.max(8,Math.floor(h))};
 }
 // fitur: rata-rata RGB per sel grid
-function feat(r){
-  const d=ctx.getImageData(r.x,r.y,r.w,r.h).data;
+function feat(r,c=ctx){
+  const d=c.getImageData(r.x,r.y,r.w,r.h).data;
   const f=new Float32Array(G*G*3),n=new Float32Array(G*G);
   for(let j=0;j<r.h;j++){const gy=Math.min(G-1,(j*G/r.h)|0);
     for(let i=0;i<r.w;i++){const gx=Math.min(G-1,(i*G/r.w)|0),k=gy*G+gx,p=(j*r.w+i)*4;
@@ -117,6 +135,9 @@ function feat(r){
   return {f,m:m/(G*G*3)};
 }
 const diff=(a,b,scale)=>{let s=0;for(let i=0;i<a.length;i++)s+=Math.abs(a[i]*scale-b[i]);return s/a.length;};
+function nearest(F,arr){let b=null;for(const s of arr){const d=diff(F.f,s.f,s.m/(F.m||1));if(b===null||d<b)b=d;}return b;}
+function evalF(F){return {dOK:nearest(F,lib.ok)??0,dNG:lib.ng.length?nearest(F,lib.ng):null};}
+function verdict(a,b){return (a>P('thr')||(b!=null&&b<a))?'TL':'OK';}
 
 function beep(){
   if(!$('snd').checked)return;
@@ -129,9 +150,9 @@ function render(){
   $('nOk').textContent=cnt.ok;$('nTl').textContent=cnt.tl;$('nTotal').textContent=cnt.ok+cnt.tl;
   $('log').innerHTML=logs.slice(0,40).map(l=>`<div><span>${l.t}</span><span>skor ${l.s}</span><span class="${l.r==='TL'?'t':'o'}">${l.r}</span></div>`).join('');
 }
-function record(r,s){
+function record(r,a,b){
   cnt[r==='TL'?'tl':'ok']++;
-  logs.unshift({t:new Date().toLocaleTimeString('id-ID'),s:s.toFixed(1),r});
+  logs.unshift({t:new Date().toLocaleTimeString('id-ID'),s:a.toFixed(1)+(b==null?'':' / '+b.toFixed(1)),r});
   badge(r,r==='TL'?'ng':'ok');if(r==='TL')beep();render();
 }
 
@@ -140,20 +161,19 @@ function loop(ts){
   if(!stream||vid.readyState<2||ts-last<66)return; last=ts;
   ctx.drawImage(vid,0,0,cv.width,cv.height);
   const r=roi(),F=feat(r);
-  let pres=true,sc=0;
+  let pres=true;
   if(bg)pres=diff(F.f,bg.f,1)>P('pre');
-  if(ref)sc=diff(F.f,ref.f,ref.m/(F.m||1));
-  cur={sc,pres};
-  $('sc').textContent=ref?sc.toFixed(1):'–';
+  const e=evalF(F);
+  $('sc').textContent=lib.ok.length?('OK '+e.dOK.toFixed(1)+' | NG '+(e.dNG==null?'–':e.dNG.toFixed(1))):'–';
   let col='#ffffff';
-  if(running&&bg&&ref){
-    if(pres){ac=0;pc++;minSc=Math.min(minSc,sc);
-      if(pc>=5&&!judged){judged=true;record(minSc>P('thr')?'TL':'OK',minSc);}
+  if(running&&bg&&lib.ok.length){
+    if(pres){ac=0;pc++;sOK+=e.dOK;if(e.dNG!=null)sNG+=e.dNG;
+      if(pc>=6&&!judged){judged=true;const a=sOK/pc,b=lib.ng.length?sNG/pc:null;record(verdict(a,b),a,b);}
       col=judged?($('badge').classList.contains('ng')?'#ef4444':'#22c55e'):'#facc15';
       $('info').textContent='Produk terdeteksi…';
-    }else{ac++;if(ac>=3){pc=0;judged=false;minSc=Infinity;}
+    }else{ac++;if(ac>=3){pc=0;judged=false;sOK=sNG=0;}
       if(ac>=3){$('info').textContent='Menunggu produk…';if(!judged)badge('—');}}
-  }else if(ref){col=sc>P('thr')?'#ef4444':'#22c55e';}
+  }else if(lib.ok.length){col=verdict(e.dOK,e.dNG)==='TL'?'#ef4444':'#22c55e';}
   ctx.lineWidth=3;ctx.strokeStyle=col;ctx.strokeRect(r.x,r.y,r.w,r.h);
 }
 
@@ -162,7 +182,7 @@ $('bStart').onclick=async()=>{
     stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false});
     vid.srcObject=stream;await vid.play();
     cv.height=Math.round(cv.width*(vid.videoHeight/vid.videoWidth||0.75));
-    ['bBg','bRef'].forEach(i=>$(i).disabled=false);
+    ['bBg','aOk','aNg'].forEach(i=>$(i).disabled=false);
     const t=stream.getVideoTracks()[0];
     if(t.getCapabilities&&t.getCapabilities().torch)$('bTorch').disabled=false;
     $('info').textContent='Kamera aktif. Lakukan kalibrasi.';$('bStart').textContent='Kamera Aktif ✓';
@@ -171,14 +191,38 @@ $('bStart').onclick=async()=>{
 let torch=false;
 $('bTorch').onclick=async()=>{try{torch=!torch;await stream.getVideoTracks()[0].applyConstraints({advanced:[{torch}]});}catch(e){}};
 $('bBg').onclick=()=>{bg=feat(roi());$('info').textContent='Kalibrasi kosong tersimpan ✓';chk();};
-$('bRef').onclick=()=>{ref=feat(roi());$('info').textContent='Kalibrasi OK tersimpan ✓';chk();};
-function chk(){$('bRun').disabled=!(bg&&ref);}
+function chk(){$('bRun').disabled=!(bg&&lib.ok.length);}
+function save(){try{localStorage.setItem('tlLib',JSON.stringify(lib));}catch(e){}}
+function load(){try{const s=JSON.parse(localStorage.getItem('tlLib')||'null');if(s&&s.ok&&s.ng)lib=s;}catch(e){}}
+function thumb(c,r){const t=document.createElement('canvas');t.width=64;t.height=48;t.getContext('2d').drawImage(c,r.x,r.y,r.w,r.h,0,0,64,48);return t.toDataURL('image/jpeg',.6);}
+function snap(){const c=document.createElement('canvas');c.width=cv.width;c.height=cv.height;c.getContext('2d').drawImage(vid,0,0,c.width,c.height);return c;}
+function add(kind,c){const r=roi(),F=feat(r,c.getContext('2d'));lib[kind].push({f:Array.from(F.f,v=>Math.round(v)),m:F.m,th:thumb(c,r)});save();ui();chk();}
+function ui(){for(const k of ['ok','ng']){const K=k==='ok'?'Ok':'Ng';$('c'+K).textContent=lib[k].length;
+  $('th'+K).innerHTML=lib[k].map((s,i)=>'<img src="'+s.th+'" data-k="'+k+'" data-i="'+i+'" class="'+k+'">').join('');}}
+document.addEventListener('click',e=>{const t=e.target;if(t.tagName==='IMG'&&t.dataset.k){lib[t.dataset.k].splice(+t.dataset.i,1);save();ui();chk();}});
+$('aOk').onclick=()=>{add('ok',snap());$('info').textContent='Sampel OK ditambah ✓';};
+$('aNg').onclick=()=>{add('ng',snap());$('info').textContent='Sampel NG/TL ditambah ✓';};
+let upKind='ok';
+$('uOk').onclick=()=>{upKind='ok';$('file').click();};
+$('uNg').onclick=()=>{upKind='ng';$('file').click();};
+$('file').onchange=async e=>{
+  for(const f of e.target.files){
+    try{const img=await createImageBitmap(f);
+      const c=document.createElement('canvas');c.width=cv.width;c.height=cv.height;
+      const s=Math.max(c.width/img.width,c.height/img.height);
+      c.getContext('2d').drawImage(img,(c.width-img.width*s)/2,(c.height-img.height*s)/2,img.width*s,img.height*s);
+      add(upKind,c);}catch(err){$('info').textContent='Gagal membaca foto';}
+  }
+  e.target.value='';};
+let clr=false;
+$('bClr').onclick=()=>{if(!clr){clr=true;$('bClr').textContent='Tekan lagi untuk hapus semua';setTimeout(()=>{clr=false;$('bClr').textContent='Hapus semua library';},3000);return;}
+  clr=false;lib={ok:[],ng:[]};save();ui();chk();$('bClr').textContent='Hapus semua library';};
 $('bRun').onclick=()=>{running=!running;$('bRun').textContent=running?'Hentikan Deteksi':'Mulai Deteksi';
-  pc=ac=0;judged=false;minSc=Infinity;badge(running?'—':'—');$('info').textContent=running?'Menunggu produk…':'Deteksi dihentikan';};
+  pc=ac=0;judged=false;sOK=sNG=0;badge('—');$('info').textContent=running?'Menunggu produk…':'Deteksi dihentikan';};
 $('bReset').onclick=()=>{cnt={ok:0,tl:0};logs=[];badge('—');render();};
 $('bCsv').onclick=async()=>{const t=logs.map(l=>[l.t,l.s,l.r].join('\t')).join('\n');
   try{await navigator.clipboard.writeText(t);$('info').textContent='Log disalin ✓';}catch(e){$('info').textContent='Tidak bisa menyalin';}};
-render();requestAnimationFrame(loop);
+load();ui();chk();render();requestAnimationFrame(loop);
 })();
 </script>
 </body>
