@@ -38,6 +38,11 @@ ol{margin:6px 0 0;padding-left:20px;color:var(--mut);font-size:13px}
 <h1>📷 Deteksi TL (Tanpa Label) – IML</h1>
 
 <div class="card">
+  <div class="row"><button class="p" id="mTl">Deteksi TL</button><button id="mQty">Hitung Qty</button></div>
+  <div class="row" style="margin-top:8px"><button class="p" id="bStart">Mulai Kamera</button><button id="bTorch" disabled>Senter</button></div>
+</div>
+
+<div class="card">
   <canvas id="view" width="480" height="360"></canvas>
   <video id="vid" playsinline muted style="display:none"></video>
   <div class="status">
@@ -46,6 +51,7 @@ ol{margin:6px 0 0;padding-left:20px;color:var(--mut);font-size:13px}
   </div>
 </div>
 
+<div id="paneTl">
 <div class="card stats">
   <div><b id="nTotal">0</b><span>Total</span></div>
   <div><b id="nOk" style="color:var(--ok)">0</b><span>OK</span></div>
@@ -53,10 +59,6 @@ ol{margin:6px 0 0;padding-left:20px;color:var(--mut);font-size:13px}
 </div>
 
 <div class="card">
-  <div class="row">
-    <button class="p" id="bStart">Mulai Kamera</button>
-    <button id="bTorch" disabled>Senter</button>
-  </div>
   <ol>
     <li>Atur kotak (ROI) tepat pada area label.</li>
     <li>Kosongkan area → <b>Kalibrasi Kosong</b>.</li>
@@ -98,8 +100,34 @@ ol{margin:6px 0 0;padding-left:20px;color:var(--mut);font-size:13px}
 </div>
 
 <div class="card">
-  <div class="row" style="margin-bottom:6px"><button id="bReset">Reset hitungan</button><button id="bCsv">Salin log</button></div>
+  <div class="row" style="margin-bottom:6px"><button id="bReset">Reset hitungan</button><button id="bCsv">Salin log</button><button id="bDl">Unduh CSV</button></div>
   <div id="log"></div>
+</div>
+</div>
+
+<div id="paneQty" hidden>
+<div class="card stats">
+  <div><b id="qCnt">0</b><span>Qty terdeteksi</span></div>
+  <div><b id="qTot">0</b><span>Total tersimpan</span></div>
+  <div><b id="qNum">0</b><span>Entri</span></div>
+</div>
+<div class="card">
+  <div class="row"><button class="p" id="qAdd">+ Tambah ke total</button><button id="qReset">Reset total</button></div>
+  <div class="row" style="margin-top:8px"><button id="qBg">Kalibrasi Kosong</button><button id="qUnit">Kalibrasi 1 Objek</button></div>
+  <label><span>Objek</span><select id="qMode" style="flex:1;padding:8px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--tx)"><option value="dark">Lebih gelap dari latar</option><option value="light">Lebih terang dari latar</option><option value="bg">Beda dari kalibrasi kosong</option></select></label>
+  <label><span>Estimasi luas</span><input type="checkbox" id="qEst" checked></label>
+  <label><span>ROI X</span><input type="range" id="qx" min="0" max="90" value="0"><output></output></label>
+  <label><span>ROI Y</span><input type="range" id="qy" min="0" max="90" value="0"><output></output></label>
+  <label><span>ROI Lebar</span><input type="range" id="qw" min="5" max="100" value="100"><output></output></label>
+  <label><span>ROI Tinggi</span><input type="range" id="qh" min="5" max="100" value="100"><output></output></label>
+  <label><span>Ketat (+/−)</span><input type="range" id="qt" min="-40" max="40" value="0"><output></output></label>
+  <label><span>Luas minimum</span><input type="range" id="qa" min="5" max="2000" value="40"><output></output></label>
+  <div class="msg">Taruh objek di latar polos yang kontras, pilih jenis objek di atas. Jika objek saling menempel, taruh 1 objek saja di dalam kotak lalu tekan <b>Kalibrasi 1 Objek</b> supaya qty dihitung dari luas.</div>
+</div>
+<div class="card">
+  <div class="row" style="margin-bottom:6px"><button id="qDl">Unduh CSV</button></div>
+  <div id="qLog"></div>
+</div>
 </div>
 
 <script>
@@ -109,6 +137,7 @@ const vid=$('vid'),cv=$('view'),ctx=cv.getContext('2d',{willReadFrequently:true}
 const G=12; // grid fitur G x G
 let stream=null,bg=null,running=false,last=0;
 let lib={ok:[],ng:[]};
+let mode='tl';
 let pc=0,ac=0,sOK=0,sNG=0,judged=false;
 let cnt={ok:0,tl:0},logs=[];
 const P=id=>+$(id).value;
@@ -120,7 +149,8 @@ document.querySelectorAll('input[type=range]').forEach(r=>{
 
 function roi(){
   const W=cv.width,H=cv.height;
-  let x=P('rx')/100*W,y=P('ry')/100*H,w=P('rw')/100*W,h=P('rh')/100*H;
+  const q=mode==='qty'?'q':'r';
+  let x=P(q+'x')/100*W,y=P(q+'y')/100*H,w=P(q+'w')/100*W,h=P(q+'h')/100*H;
   w=Math.min(w,W-x);h=Math.min(h,H-y);
   return {x:Math.floor(x),y:Math.floor(y),w:Math.max(8,Math.floor(w)),h:Math.max(8,Math.floor(h))};
 }
@@ -147,12 +177,13 @@ function beep(){
 }
 function badge(t,c){const b=$('badge');b.textContent=t;b.className='badge '+(c||'');}
 function render(){
+  saveLog();
   $('nOk').textContent=cnt.ok;$('nTl').textContent=cnt.tl;$('nTotal').textContent=cnt.ok+cnt.tl;
   $('log').innerHTML=logs.slice(0,40).map(l=>`<div><span>${l.t}</span><span>skor ${l.s}</span><span class="${l.r==='TL'?'t':'o'}">${l.r}</span></div>`).join('');
 }
 function record(r,a,b){
   cnt[r==='TL'?'tl':'ok']++;
-  logs.unshift({t:new Date().toLocaleTimeString('id-ID'),s:a.toFixed(1)+(b==null?'':' / '+b.toFixed(1)),r});
+  logs.unshift({d:new Date().toLocaleDateString('id-ID'),t:new Date().toLocaleTimeString('id-ID'),s:a.toFixed(1)+(b==null?'':' / '+b.toFixed(1)),a:a.toFixed(1),b:b==null?'':b.toFixed(1),r});
   badge(r,r==='TL'?'ng':'ok');if(r==='TL')beep();render();
 }
 
@@ -160,6 +191,7 @@ function loop(ts){
   requestAnimationFrame(loop);
   if(!stream||vid.readyState<2||ts-last<66)return; last=ts;
   ctx.drawImage(vid,0,0,cv.width,cv.height);
+  if(mode==='qty'){qtyFrame();return;}
   const r=roi(),F=feat(r);
   let pres=true;
   if(bg)pres=diff(F.f,bg.f,1)>P('pre');
@@ -220,9 +252,91 @@ $('bClr').onclick=()=>{if(!clr){clr=true;$('bClr').textContent='Tekan lagi untuk
 $('bRun').onclick=()=>{running=!running;$('bRun').textContent=running?'Hentikan Deteksi':'Mulai Deteksi';
   pc=ac=0;judged=false;sOK=sNG=0;badge('—');$('info').textContent=running?'Menunggu produk…':'Deteksi dihentikan';};
 $('bReset').onclick=()=>{cnt={ok:0,tl:0};logs=[];badge('—');render();};
-$('bCsv').onclick=async()=>{const t=logs.map(l=>[l.t,l.s,l.r].join('\t')).join('\n');
+const HDR=['No','Tanggal','Jam','Hasil','Skor OK','Skor NG'];
+function rows(){return logs.slice().reverse().map((l,i)=>[i+1,l.d||'',l.t,l.r,String(l.a!=null?l.a:l.s).replace('.',','),String(l.b!=null?l.b:'').replace('.',',')]);}
+function saveLog(){try{localStorage.setItem('tlLog',JSON.stringify({cnt:cnt,logs:logs.slice(0,3000)}));}catch(e){}}
+function loadLog(){try{const s=JSON.parse(localStorage.getItem('tlLog')||'null');if(s&&s.logs){logs=s.logs;cnt=s.cnt||cnt;}}catch(e){}}
+$('bDl').onclick=()=>{
+  const csv='\ufeff'+[HDR,...rows()].map(r=>r.join(';')).join('\r\n');
+  const u=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+  const a=document.createElement('a');a.href=u;a.download='log-deteksi-tl-'+Date.now()+'.csv';
+  document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),2000);
+  $('info').textContent='CSV diunduh ✓';};
+$('bCsv').onclick=async()=>{const t=[HDR,...rows()].map(r=>r.join('\t')).join('\n');
   try{await navigator.clipboard.writeText(t);$('info').textContent='Log disalin ✓';}catch(e){$('info').textContent='Tidak bisa menyalin';}};
-load();ui();chk();render();requestAnimationFrame(loop);
+let qBgCanvas=null,qBgKey='',qBgG=null,qT=null,qUnit=0,qHist=[],qCur=0,qTotal=0,qLog=[];
+function qGray(src){
+  const r=roi(),sc=Math.min(1,200/r.w),w=Math.max(8,Math.round(r.w*sc)),h=Math.max(8,Math.round(r.h*sc));
+  const t=qT||(qT=document.createElement('canvas'));t.width=w;t.height=h;
+  const tc=t.getContext('2d',{willReadFrequently:true});tc.drawImage(src,r.x,r.y,r.w,r.h,0,0,w,h);
+  const d=tc.getImageData(0,0,w,h).data,g=new Uint8Array(w*h);
+  for(let i=0;i<w*h;i++)g[i]=(d[i*4]*77+d[i*4+1]*150+d[i*4+2]*29)>>8;
+  return {g:g,w:w,h:h,r:r};
+}
+function otsu(g){const hs=new Uint32Array(256);for(let i=0;i<g.length;i++)hs[g[i]]++;
+  const tot=g.length;let sum=0;for(let i=0;i<256;i++)sum+=i*hs[i];
+  let sB=0,wB=0,mx=-1,T=128;
+  for(let t=0;t<256;t++){wB+=hs[t];if(!wB)continue;const wF=tot-wB;if(!wF)break;sB+=t*hs[t];
+    const mB=sB/wB,mF=(sum-sB)/wF,v=wB*wF*(mB-mF)*(mB-mF);if(v>mx){mx=v;T=t;}}
+  return T;}
+function qBg(o){const k=[o.r.x,o.r.y,o.r.w,o.r.h].join();if(qBgKey!==k){qBgG=qGray(qBgCanvas).g;qBgKey=k;}return qBgG;}
+function qMask(o){
+  const g=o.g,n=g.length,m=new Uint8Array(n),md=$('qMode').value,c=P('qt');
+  if(md==='bg'&&qBgCanvas){const b=qBg(o),th=Math.max(6,30+c);for(let i=0;i<n;i++)m[i]=Math.abs(g[i]-b[i])>th?1:0;}
+  else{const T=otsu(g);if(md==='light'){for(let i=0;i<n;i++)m[i]=g[i]>T+c?1:0;}else{for(let i=0;i<n;i++)m[i]=g[i]<T-c?1:0;}}
+  return m;}
+function qBlobs(m,w,h){
+  const seen=new Uint8Array(w*h),st=new Int32Array(w*h),out=[];
+  for(let s=0;s<w*h;s++){if(!m[s]||seen[s])continue;
+    let sp=0,a=0,x0=w,y0=h,x1=0,y1=0;st[sp++]=s;seen[s]=1;
+    while(sp){const p=st[--sp],x=p%w,y=(p/w)|0;a++;
+      if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;
+      if(x>0&&m[p-1]&&!seen[p-1]){seen[p-1]=1;st[sp++]=p-1;}
+      if(x<w-1&&m[p+1]&&!seen[p+1]){seen[p+1]=1;st[sp++]=p+1;}
+      if(y>0&&m[p-w]&&!seen[p-w]){seen[p-w]=1;st[sp++]=p-w;}
+      if(y<h-1&&m[p+w]&&!seen[p+w]){seen[p+w]=1;st[sp++]=p+w;}}
+    out.push({a:a,x0:x0,y0:y0,x1:x1,y1:y1,n:1});}
+  return out;}
+function qtyFrame(){
+  const o=qGray(cv),bl=qBlobs(qMask(o),o.w,o.h).filter(b=>b.a>=P('qa'));
+  const unit=(qUnit>0&&$('qEst').checked)?qUnit*o.w*o.h:0;
+  let n=0;bl.forEach(b=>{b.n=unit?Math.max(1,Math.round(b.a/unit)):1;n+=b.n;});
+  qHist.push(n);if(qHist.length>7)qHist.shift();
+  const s=qHist.slice().sort((a,b)=>a-b);qCur=s[s.length>>1];
+  const kx=o.r.w/o.w,ky=o.r.h/o.h;
+  ctx.lineWidth=2;ctx.strokeStyle='#22c55e';ctx.fillStyle='#22c55e';ctx.font='bold 14px system-ui';
+  bl.forEach(b=>{const X=o.r.x+b.x0*kx,Y=o.r.y+b.y0*ky;ctx.strokeRect(X,Y,(b.x1-b.x0+1)*kx,(b.y1-b.y0+1)*ky);if(b.n>1)ctx.fillText('×'+b.n,X+3,Y+15);});
+  ctx.strokeStyle='#ffffff';ctx.strokeRect(o.r.x,o.r.y,o.r.w,o.r.h);
+  badge(String(qCur));$('qCnt').textContent=qCur;
+  $('info').textContent=($('qMode').value==='bg'&&!qBgCanvas)?'Tekan Kalibrasi Kosong dulu':'Terdeteksi: '+bl.length+' blob';
+}
+function qSave(){try{localStorage.setItem('tlQty',JSON.stringify({t:qTotal,l:qLog.slice(0,3000),u:qUnit}));}catch(e){}}
+function qLoad(){try{const s=JSON.parse(localStorage.getItem('tlQty')||'null');if(s){qTotal=s.t||0;qLog=s.l||[];qUnit=s.u||0;}}catch(e){}}
+function qRender(){$('qTot').textContent=qTotal;$('qNum').textContent=qLog.length;
+  $('qLog').innerHTML=qLog.slice(0,40).map(l=>'<div><span>'+l.t+'</span><span>+'+l.q+'</span><span class="o">'+l.c+'</span></div>').join('');}
+function setMode(m){mode=m;$('paneTl').hidden=m!=='tl';$('paneQty').hidden=m!=='qty';
+  $('mTl').className=m==='tl'?'p':'';$('mQty').className=m==='qty'?'p':'';qHist=[];badge('—');
+  $('info').textContent=m==='qty'?'Mode hitung qty':'Mode deteksi TL';}
+$('mTl').onclick=()=>setMode('tl');
+$('mQty').onclick=()=>setMode('qty');
+$('qBg').onclick=()=>{if(!stream){$('info').textContent='Mulai kamera dulu';return;}qBgCanvas=snap();qBgKey='';$('info').textContent='Kalibrasi kosong tersimpan ✓';};
+$('qUnit').onclick=()=>{if(!stream){$('info').textContent='Mulai kamera dulu';return;}
+  const o=qGray(snap()),bl=qBlobs(qMask(o),o.w,o.h).filter(b=>b.a>=P('qa'));
+  if(!bl.length){$('info').textContent='Tidak ada objek terdeteksi';return;}
+  const big=bl.reduce((a,b)=>b.a>a.a?b:a);qUnit=big.a/(o.w*o.h);qSave();$('info').textContent='Ukuran 1 objek tersimpan ✓';};
+$('qAdd').onclick=()=>{if(!qCur)return;qTotal+=qCur;
+  qLog.unshift({d:new Date().toLocaleDateString('id-ID'),t:new Date().toLocaleTimeString('id-ID'),q:qCur,c:qTotal});qSave();qRender();};
+let qClr=false;
+$('qReset').onclick=()=>{if(!qClr){qClr=true;$('qReset').textContent='Tekan lagi untuk reset';setTimeout(()=>{qClr=false;$('qReset').textContent='Reset total';},3000);return;}
+  qClr=false;qTotal=0;qLog=[];qSave();qRender();$('qReset').textContent='Reset total';};
+$('qDl').onclick=()=>{
+  const arr=[['No','Tanggal','Jam','Qty','Total Kumulatif']].concat(qLog.slice().reverse().map((l,i)=>[i+1,l.d,l.t,l.q,l.c]));
+  const csv='\ufeff'+arr.map(r=>r.join(';')).join('\r\n');
+  const u=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+  const a=document.createElement('a');a.href=u;a.download='qty-'+Date.now()+'.csv';
+  document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),2000);};
+qLoad();qRender();
+load();loadLog();ui();chk();render();requestAnimationFrame(loop);
 })();
 </script>
 </body>
