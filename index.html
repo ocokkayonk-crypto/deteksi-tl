@@ -102,6 +102,12 @@ td.t{white-space:nowrap}
     try{if(navigator.vibrate)navigator.vibrate(60);}catch(e){}
   }
 
+  function warn(){
+    try{var C=window.AudioContext||window.webkitAudioContext,a=new C(),o=a.createOscillator(),g=a.createGain();
+      o.type="square";o.frequency.value=220;g.gain.value=.08;o.connect(g);g.connect(a.destination);o.start();setTimeout(function(){o.stop();a.close()},300);}catch(e){}
+    try{if(navigator.vibrate)navigator.vibrate([80,60,80]);}catch(e){}
+  }
+
   function render(){
     var tb=$("tbody");tb.textContent="";
     $("count").textContent=logs.length+" data";
@@ -127,7 +133,11 @@ td.t{white-space:nowrap}
     value=String(value||"").trim();
     if(!value)return;
     var now=Date.now();
-    if(value===last.v && now-last.t<3000){return;}
+    if(logs.some(function(l){return l.value===value;})){
+      if(!(value===last.v && now-last.t<3000)){warn();msg("Sudah pernah di-scan: "+value+" (tidak dicatat lagi)","err");}
+      last={v:value,t:now};
+      return;
+    }
     last={v:value,t:now};
     logs.push({ts:now,value:value,format:format||"Manual"});
     save();render();beep();
